@@ -11,10 +11,8 @@ from pathlib import Path
 from loguru import logger
 from playwright.sync_api import sync_playwright
 
-from ..browser.session import _is_debug_port_open
+from ..browser.session import _is_debug_port_open, CDP_URL
 from .parser import parse_html
-
-CDP_URL = "http://localhost:9222"
 APPT_DOMAINS = ("tlscontact.com",)
 SCREENSHOT_DIR = Path("data/screenshots")
 

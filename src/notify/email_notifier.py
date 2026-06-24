@@ -12,11 +12,12 @@ SCREENSHOT_DIR = Path("data/screenshots")
 
 def send_alert(config: dict, booking_url: str, reason: str):
     """Send an email alert when appointment slots are detected."""
+    screenshot = _latest_screenshot()
     _send(
         config=config,
         subject="ALERTE — Rendez-vous TLS disponible !",
-        body_html=_build_alert_body(booking_url, reason),
-        attach_latest_screenshot=True,
+        body_html=_build_alert_body(booking_url, reason, has_screenshot=screenshot is not None),
+        attach_latest_screenshot=screenshot is not None,
     )
 
 
@@ -70,8 +71,13 @@ def _send(config: dict, subject: str, body_html: str, attach_latest_screenshot: 
         raise
 
 
-def _build_alert_body(booking_url: str, reason: str) -> str:
+def _build_alert_body(booking_url: str, reason: str, has_screenshot: bool = False) -> str:
     now = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    screenshot_html = (
+        '\n  <img src="cid:screenshot" style="max-width:100%; border:1px solid #ddd; margin-top:16px;"'
+        '\n       alt="Capture d\'écran de la page" />'
+        if has_screenshot else ""
+    )
     return f"""
 <html><body style="font-family: Arial, sans-serif; color: #333;">
   <div style="background:#e8f5e9; border-left:6px solid #4CAF50; padding:20px; margin-bottom:20px;">
@@ -92,10 +98,7 @@ def _build_alert_body(booking_url: str, reason: str) -> str:
   <p style="color:#888; font-size:12px;">
     URL de réservation : <a href="{booking_url}">{booking_url}</a><br>
     Raison de la détection : {reason}
-  </p>
-
-  <img src="cid:screenshot" style="max-width:100%; border:1px solid #ddd; margin-top:16px;"
-       alt="Capture d'écran de la page" />
+  </p>{screenshot_html}
 
   <hr style="margin-top:30px; border:none; border-top:1px solid #eee;">
   <p style="color:#aaa; font-size:11px;">TLS Monitor — surveillance automatique des créneaux</p>

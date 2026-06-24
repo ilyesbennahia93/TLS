@@ -85,7 +85,7 @@ def _do_check_cycle(config: dict, tz, last_cf_refresh: float) -> tuple[bool, flo
             logger.warning("Could not start Brave — falling back to API check")
             is_available, reason = check_via_api()
 
-    if reason == "cloudflare_blocked":
+    elif reason == "cloudflare_blocked":
         logger.warning("Cloudflare challenged Brave CDP — doing full Brave refresh")
         if _refresh_via_brave(config):
             last_cf_refresh = time.time()
@@ -94,7 +94,7 @@ def _do_check_cycle(config: dict, tz, last_cf_refresh: float) -> tuple[bool, flo
             logger.warning("Brave CF refresh failed — falling back to API check")
             is_available, reason = check_via_api()
 
-    if reason == "session_expired":
+    elif reason == "session_expired":
         logger.warning("Session expired — attempting auto-login")
         if auto_login_tab(config):
             logger.info("Auto-login succeeded — retrying check")

@@ -175,10 +175,6 @@ def seconds_until_expiry() -> float:
         return 0.0
 
 
-def is_session_valid(config: dict) -> bool:
-    return SESSION_FILE.exists() and SESSION_FILE.stat().st_size > 10
-
-
 # ── Keycloak implicit flow (browser-free) ────────────────────────────────────
 
 def _refresh_via_keycloak() -> bool:
@@ -388,7 +384,6 @@ def _capture_session(config: dict):
             context = browser.contexts[0]
             pages = context.pages
             current_page = pages[-1] if pages else context.new_page()
-            current_url = current_page.url
 
             # Reload while interceptor is attached to capture the slot-check XHR template
             from .interceptor import APIInterceptor
@@ -399,6 +394,8 @@ def _capture_session(config: dict):
                 time.sleep(3)
             except Exception:
                 pass
+
+            current_url = current_page.url  # capture after reload settles
 
             save_session(context)
             _update_appointment_url(current_url, config)

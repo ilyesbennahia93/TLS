@@ -7,7 +7,7 @@ import time
 from loguru import logger
 from playwright.sync_api import sync_playwright, Page
 
-CDP_URL = "http://localhost:9222"
+from .session import CDP_URL
 
 
 def auto_login_tab(config: dict) -> bool:
