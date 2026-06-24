@@ -107,6 +107,15 @@ def main():
         stdout_log = project_dir / "data" / "bg_stdout.txt"
         stderr_log = project_dir / "data" / "bg_stderr.txt"
 
+        # Snapshot the current PID before spawning so we can detect a genuinely new one
+        import time as _time
+        old_pid = None
+        if PID_FILE.exists():
+            try:
+                old_pid = int(PID_FILE.read_text().strip())
+            except Exception:
+                pass
+
         print(f"Starting monitor in background...")
         print(f"Logs: {log_path}")
         print(f"To stop: python main.py stop")
@@ -124,13 +133,27 @@ def main():
             ["powershell", "-NoProfile", "-Command", ps_cmd],
             capture_output=True, text=True
         )
-        if result.returncode == 0:
-            print("Monitor started successfully. Running in background.")
-            print("Brave will stay minimized in the taskbar.")
-            print(f"Check {stdout_log} for live status.")
-        else:
+        if result.returncode != 0:
             print("Failed to start background process:")
             print(result.stderr[:300])
+            sys.exit(1)
+
+        # Poll monitor.pid for up to 3s to confirm the child actually acquired the lock
+        for _ in range(6):
+            _time.sleep(0.5)
+            if PID_FILE.exists():
+                try:
+                    new_pid = int(PID_FILE.read_text().strip())
+                    if new_pid != old_pid:
+                        print(f"Monitor started (PID {new_pid}).")
+                        print("Brave will stay minimized in the taskbar.")
+                        print(f"Logs: {log_path}")
+                        break
+                except Exception:
+                    pass
+        else:
+            print("Could not start monitor — already running or crashed on startup.")
+            print(f"Check {stdout_log} for details.")
 
     elif command == "stop":
         if PID_FILE.exists():
@@ -143,7 +166,7 @@ def main():
                 if result.returncode == 0:
                     print(f"Monitor (PID {pid}) stopped.")
                 else:
-                    print(f"Could not kill PID {pid}: {result.stderr.strip()}")
+                    print("Monitor was not running — cleaned up stale PID file.")
                 PID_FILE.unlink(missing_ok=True)
             except Exception as e:
                 print(f"Failed: {e}")
@@ -157,14 +180,19 @@ def main():
         _remove_startup()
 
     elif command == "check":
-        from src.monitor.api_checker import check_via_api
-        from src.browser.interceptor import template_exists
+        from src.browser.session import _is_debug_port_open
 
-        if not template_exists():
-            print("No API template -- run 'python main.py login' first.")
-            sys.exit(1)
+        if _is_debug_port_open():
+            from src.monitor.brave_checker import check_via_brave
+            is_available, reason = check_via_brave(config)
+        else:
+            from src.monitor.api_checker import check_via_api
+            from src.browser.interceptor import template_exists
+            if not template_exists():
+                print("No API template -- run 'python main.py login' first.")
+                sys.exit(1)
+            is_available, reason = check_via_api()
 
-        is_available, reason = check_via_api()
         status = "AVAILABLE" if is_available else ("INCONCLUSIVE" if is_available is None else "NO SLOTS")
         print(f"\nResult : {status}\nReason : {reason}\n")
 
