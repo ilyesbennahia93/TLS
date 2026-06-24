@@ -1,0 +1,13 @@
+.claude/
+data/session.json
+data/state.json
+data/screenshots/
+data/*.log
+data/bg_stdout.txt
+data/bg_stderr.txt
+data/browser_profile/
+__pycache__/
+**/__pycache__/
+.venv/
+*.pyc
+config.yaml

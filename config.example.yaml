@@ -1,0 +1,56 @@
+# ─────────────────────────────────────────────
+#  TLS Contact Appointment Monitor — Config
+#  Copy this file to config.yaml and fill in your details.
+# ─────────────────────────────────────────────
+
+tls:
+  # Leave base_url as-is for Belgium / Tunis
+  base_url: "https://visas-be.tlscontact.com/fr-fr"
+  # This is set automatically on first login — you can leave it empty
+  appointment_url: ""
+  location: "TUN2fr"
+
+# ─────────────────────────────────────────────
+#  Your TLS Contact account credentials
+#  Used to log in automatically — stored locally only.
+# ─────────────────────────────────────────────
+tls_credentials:
+  username: "your-email@example.com"
+  password: "your-tls-password"
+
+# ─────────────────────────────────────────────
+#  Email alert config
+#  Uses Gmail with an App Password (not your regular Gmail password).
+#  See README for how to generate an App Password.
+# ─────────────────────────────────────────────
+email:
+  smtp_server: "smtp.gmail.com"
+  smtp_port: 587
+  sender_email: "your-gmail@gmail.com"
+  sender_password: "xxxx xxxx xxxx xxxx"   # 16-char Gmail App Password
+  recipient_email: "where-to-send-alert@example.com"
+
+schedule:
+  timezone: "Africa/Tunis"
+
+  # How often to check during business hours (seconds). 300 = every 5 min.
+  business_hours_interval: 300
+
+  # How often to check at night (seconds). 1800 = every 30 min.
+  off_hours_interval: 1800
+
+  # Business hours window (24h, local time)
+  business_start: 7
+  business_end: 19
+
+  # Random jitter added to each interval (seconds) — avoids fixed-pattern detection
+  jitter_max: 45
+
+  # Extra-aggressive polling around these times (TLS often releases slots ~08:00–10:00)
+  aggressive_windows: ["08:00", "09:00", "10:00"]
+  aggressive_duration_minutes: 20
+  aggressive_interval: 60
+
+browser:
+  headless: false
+  slow_mo: 80

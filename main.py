@@ -1,0 +1,233 @@
+"""
+TLS Contact Appointment Monitor
+--------------------------------
+Commands:
+  python main.py login        -- Open browser for manual login (one-time setup)
+  python main.py monitor      -- Start monitoring loop (Brave minimized for CF refresh)
+  python main.py background   -- Launch monitor as invisible background process
+  python main.py startup      -- Install Windows auto-start (Brave + monitor on login)
+  python main.py startup-off  -- Remove Windows auto-start tasks
+  python main.py test-email   -- Send a test email to verify SMTP config
+  python main.py check        -- Run a single availability check
+"""
+
+import sys
+import json
+import subprocess
+from pathlib import Path
+import yaml
+from loguru import logger
+
+LOG_FILE = Path("data/monitor.log")
+
+
+def _setup_logging():
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    logger.remove()
+    logger.add(
+        sys.stderr,
+        level="INFO",
+        format="<green>{time:HH:mm:ss}</green> | <level>{level: <8}</level> | {message}",
+    )
+    logger.add(str(LOG_FILE), level="DEBUG", rotation="5 MB", retention="7 days", encoding="utf-8")
+
+
+def load_config() -> dict:
+    config_path = Path("config.yaml")
+    if not config_path.exists():
+        logger.error("config.yaml not found -- run from the project root directory")
+        sys.exit(1)
+    with open(config_path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f)
+
+
+def main():
+    _setup_logging()
+    config = load_config()
+    command = sys.argv[1] if len(sys.argv) > 1 else "monitor"
+
+    if command == "login":
+        from src.browser.session import login_interactive
+        login_interactive(config)
+
+    elif command == "monitor":
+        from src.browser.driver import session_exists
+        from src.browser.session import login_interactive
+
+        if not session_exists():
+            logger.warning("No session found -- running login first")
+            login_interactive(config)
+            config = load_config()
+
+        if not config["tls"].get("appointment_url"):
+            logger.error("appointment_url not set -- run 'python main.py login' first")
+            sys.exit(1)
+
+        from src.monitor.scheduler import run_monitor
+        run_monitor(config)
+
+    elif command == "background":
+        # Launch monitor as an invisible background process via PowerShell Start-Process
+        project_dir = Path(__file__).parent.resolve()
+        pythonw = Path(sys.executable).parent / "pythonw.exe"
+        if not pythonw.exists():
+            pythonw = Path(sys.executable)
+
+        log_path = project_dir / "data" / "monitor.log"
+        stdout_log = project_dir / "data" / "bg_stdout.txt"
+        stderr_log = project_dir / "data" / "bg_stderr.txt"
+
+        print(f"Starting monitor in background...")
+        print(f"Logs: {log_path}")
+        print(f"To stop: find 'pythonw' in Task Manager and end it")
+        print()
+
+        ps_cmd = (
+            f"Start-Process -FilePath '{pythonw}' "
+            f"-ArgumentList 'main.py monitor' "
+            f"-WorkingDirectory '{project_dir}' "
+            f"-RedirectStandardOutput '{stdout_log}' "
+            f"-RedirectStandardError '{stderr_log}' "
+            f"-WindowStyle Hidden"
+        )
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            print("Monitor started successfully. Running in background.")
+            print("Brave will stay minimized in the taskbar.")
+            print(f"Check {stdout_log} for live status.")
+        else:
+            print("Failed to start background process:")
+            print(result.stderr[:300])
+
+    elif command == "startup":
+        _install_startup(config)
+
+    elif command == "startup-off":
+        _remove_startup()
+
+    elif command == "check":
+        from src.monitor.api_checker import check_via_api
+        from src.browser.interceptor import template_exists
+
+        if not template_exists():
+            print("No API template -- run 'python main.py login' first.")
+            sys.exit(1)
+
+        is_available, reason = check_via_api()
+        status = "AVAILABLE" if is_available else ("INCONCLUSIVE" if is_available is None else "NO SLOTS")
+        print(f"\nResult : {status}\nReason : {reason}\n")
+
+    elif command == "test-email":
+        _check_email_config(config)
+        from src.notify.email_notifier import send_test_email
+        send_test_email(config)
+
+    else:
+        print(__doc__)
+        sys.exit(1)
+
+
+def _install_startup(config: dict):
+    """
+    Install auto-start via the Windows user Startup folder — no admin required.
+    Creates two VBScript launchers: one for Brave (with debug port), one for the monitor.
+    """
+    project_dir = Path(__file__).parent.resolve()
+    pythonw = Path(sys.executable).parent / "pythonw.exe"
+    if not pythonw.exists():
+        pythonw = Path(sys.executable)
+
+    brave_candidates = [
+        Path(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"),
+        Path(r"C:\Program Files (x86)\BraveSoftware\Brave-Browser\Application\brave.exe"),
+    ]
+    brave_exe = next((p for p in brave_candidates if p.exists()), None)
+    if brave_exe is None:
+        print("ERROR: Could not find Brave browser.")
+        sys.exit(1)
+
+    # Use the same Brave profile path that session.py uses
+    from src.browser.session import BRAVE_PROFILE
+
+    # User startup folder — no admin needed, runs at login
+    startup_dir = Path.home() / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+
+    # VBScript 1: launch Brave minimized with debug port
+    # VBScript has no escape char — embed quotes with Chr(34) concatenation
+    brave_vbs = startup_dir / "TLSMonitor_Brave.vbs"
+    brave_vbs.write_text(
+        'Set ws = CreateObject("WScript.Shell")\n'
+        'Dim cmd\n'
+        f'cmd = Chr(34) & "{brave_exe}" & Chr(34)'
+        f' & " --remote-debugging-port=9222"'
+        f' & " --user-data-dir=" & Chr(34) & "{BRAVE_PROFILE}" & Chr(34)'
+        f' & " --no-first-run --no-default-browser-check"'
+        f' & " --disable-blink-features=AutomationControlled"'
+        f' & " --exclude-switches=enable-automation"'
+        f' & " --disable-infobars"\n'
+        'ws.Run cmd, 2, False\n',  # window style 2 = minimized
+        encoding="utf-8"
+    )
+
+    # VBScript 2: wait 30s then launch monitor invisibly (window style 0 = hidden)
+    # Logs go to data/monitor.log via loguru — no shell redirection needed
+    monitor_vbs = startup_dir / "TLSMonitor_Python.vbs"
+    monitor_vbs.write_text(
+        'WScript.Sleep 30000\n'
+        'Set ws = CreateObject("WScript.Shell")\n'
+        f'ws.CurrentDirectory = "{project_dir}"\n'
+        f'ws.Run Chr(34) & "{pythonw}" & Chr(34) & " main.py monitor", 0, False\n',
+        encoding="utf-8"
+    )
+
+    print("Auto-start installed! No admin required.")
+    print()
+    print("Every time you log into Windows:")
+    print("  1. Brave starts minimized (with debug port)")
+    print("  2. Monitor starts 30 seconds later (no window)")
+    print()
+    print("Files created in your Startup folder:")
+    print(f"  {brave_vbs}")
+    print(f"  {monitor_vbs}")
+    print()
+    print("IMPORTANT: You still need to do ONE manual login the very first time,")
+    print("or after a very long absence (session expired on disk):")
+    print("  python main.py login")
+    print()
+    print("After that, the auto-login in config.yaml handles re-authentication automatically.")
+    print()
+    print("To remove auto-start:  python main.py startup-off")
+
+
+def _remove_startup():
+    """Remove the VBScript auto-start files from the Windows Startup folder."""
+    startup_dir = Path.home() / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    removed = []
+    for name in ("TLSMonitor_Brave.vbs", "TLSMonitor_Python.vbs"):
+        p = startup_dir / name
+        if p.exists():
+            p.unlink()
+            removed.append(name)
+    if removed:
+        print(f"Removed: {', '.join(removed)}")
+        print("Monitor will no longer auto-start on login.")
+    else:
+        print("No auto-start files found.")
+
+
+def _check_email_config(config: dict):
+    cfg = config.get("email", {})
+    missing = [
+        k for k in ("sender_email", "sender_password", "recipient_email")
+        if not cfg.get(k) or "YOUR_" in str(cfg.get(k, ""))
+    ]
+    if missing:
+        logger.error(f"Fill these email fields in config.yaml first: {missing}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
