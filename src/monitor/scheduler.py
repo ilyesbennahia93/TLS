@@ -23,7 +23,6 @@ def run_monitor(config: dict):
     logger.info("Monitor started — Brave will stay minimized in taskbar. Press Ctrl+C to stop.")
     _log_schedule(config, tz)
 
-    # Ensure Brave is running (minimized) at startup
     from ..browser.session import _is_debug_port_open
     if not _is_debug_port_open():
         logger.info("Starting Brave (minimized) for background monitoring...")
@@ -35,7 +34,6 @@ def run_monitor(config: dict):
 
     while True:
         try:
-            # Proactive JWT refresh via Keycloak (no browser needed)
             ttl = seconds_until_expiry()
             if ttl < _JWT_REFRESH_THRESHOLD:
                 logger.info(f"JWT expires in {int(ttl)}s — refreshing via Keycloak (no browser)")
@@ -43,17 +41,20 @@ def run_monitor(config: dict):
                 if not ok:
                     logger.warning("Keycloak refresh failed — Brave CDP will refresh on next cycle")
 
-            # Periodic Brave navigation to keep Cloudflare session fresh
             cf_age = time.time() - last_cf_refresh
             if cf_age > _CF_REFRESH_INTERVAL:
                 logger.info(f"CF cookies {int(cf_age/60)}min old — navigating Brave to TLS (stays minimized)")
                 _brave_keep_alive(config)
                 last_cf_refresh = time.time()
 
-            # Run the check
             success, last_cf_refresh = _do_check_cycle(config, tz, last_cf_refresh)
             if success:
                 consecutive_errors = 0
+
+            sleep_secs = _compute_sleep(config, tz)
+            wake_at = datetime.now(tz) + timedelta(seconds=sleep_secs)
+            logger.info(f"Next check at {wake_at.strftime('%H:%M:%S')} ({sleep_secs}s)")
+            time.sleep(sleep_secs)
 
         except KeyboardInterrupt:
             logger.info("Monitor stopped.")
@@ -65,18 +66,14 @@ def run_monitor(config: dict):
                 logger.critical("5 consecutive errors — pausing 10 minutes")
                 time.sleep(600)
                 consecutive_errors = 0
-
-        sleep_secs = _compute_sleep(config, tz)
-        wake_at = datetime.now(tz) + timedelta(seconds=sleep_secs)
-        logger.info(f"Next check at {wake_at.strftime('%H:%M:%S')} ({sleep_secs}s)")
-        time.sleep(sleep_secs)
+            else:
+                time.sleep(_compute_sleep(config, tz))
 
 
 def _do_check_cycle(config: dict, tz, last_cf_refresh: float) -> tuple[bool, float]:
     state = load_state()
     now_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S %Z")
 
-    # Primary: use Brave CDP (same fingerprint Cloudflare knows)
     is_available, reason = check_via_brave(config)
 
     if reason == "brave_not_running":
@@ -85,8 +82,8 @@ def _do_check_cycle(config: dict, tz, last_cf_refresh: float) -> tuple[bool, flo
             last_cf_refresh = time.time()
             is_available, reason = check_via_brave(config)
         else:
-            logger.error("Could not start Brave — skipping cycle")
-            return False, last_cf_refresh
+            logger.warning("Could not start Brave — falling back to API check")
+            is_available, reason = check_via_api()
 
     if reason == "cloudflare_blocked":
         logger.warning("Cloudflare challenged Brave CDP — doing full Brave refresh")
@@ -94,8 +91,8 @@ def _do_check_cycle(config: dict, tz, last_cf_refresh: float) -> tuple[bool, flo
             last_cf_refresh = time.time()
             is_available, reason = check_via_brave(config)
         else:
-            logger.error("Could not refresh — skipping cycle")
-            return False, last_cf_refresh
+            logger.warning("Brave CF refresh failed — falling back to API check")
+            is_available, reason = check_via_api()
 
     if reason == "session_expired":
         logger.warning("Session expired — attempting auto-login")
@@ -117,15 +114,25 @@ def _do_check_cycle(config: dict, tz, last_cf_refresh: float) -> tuple[bool, flo
     status = "AVAILABLE" if is_available else "no slots"
     logger.info(f"[{now_str}] {status} | {reason}")
 
-    if is_available and not state.get("last_alert_available"):
-        appointment_url = config["tls"].get("appointment_url") or config["tls"]["base_url"]
-        send_alert(config, appointment_url, reason)
-        state["last_alert_available"] = True
-        state["last_alert_time"] = now_str
-        save_state(state)
-        logger.success("Alert sent!")
+    if is_available:
+        re_alert_secs = config["schedule"].get("re_alert_interval_minutes", 15) * 60
+        last_ts = state.get("last_alert_ts", 0)
+        first_alert = not state.get("last_alert_available")
+        time_to_re_alert = (time.time() - last_ts) >= re_alert_secs
 
-    elif not is_available and state.get("last_alert_available"):
+        if first_alert or time_to_re_alert:
+            appointment_url = config["tls"].get("appointment_url") or config["tls"]["base_url"]
+            send_alert(config, appointment_url, reason)
+            state["last_alert_available"] = True
+            state["last_alert_time"] = now_str
+            state["last_alert_ts"] = time.time()
+            save_state(state)
+            if first_alert:
+                logger.success("Alert sent!")
+            else:
+                logger.success(f"Re-alert sent ({int((time.time() - last_ts) / 60)}min since last)")
+
+    elif state.get("last_alert_available"):
         state["last_alert_available"] = False
         save_state(state)
         logger.info("Slots gone — alert reset for next opening")
@@ -150,7 +157,6 @@ def _brave_keep_alive(config: dict):
             browser = p.chromium.connect_over_cdp(CDP_URL, timeout=8000)
             context = browser.contexts[0]
 
-            # Find the existing TLS tab and reload it — reusing existing tabs is Cloudflare-safe
             tls_page = None
             for pg in context.pages:
                 try:
@@ -203,6 +209,7 @@ def _log_schedule(config: dict, tz):
     oh = sched.get("off_hours_interval", 1800)
     ag = sched.get("aggressive_interval", 60)
     windows = sched.get("aggressive_windows", [])
+    re_alert = sched.get("re_alert_interval_minutes", 15)
     ttl = seconds_until_expiry()
     logger.info(f"Schedule: business={bh}s | off-hours={oh}s | aggressive={ag}s near {windows}")
-    logger.info(f"JWT TTL: {int(ttl)}s ({int(ttl/60)}min) | CF keep-alive every {_CF_REFRESH_INTERVAL//60}min")
+    logger.info(f"Re-alert interval: {re_alert}min | JWT TTL: {int(ttl)}s ({int(ttl/60)}min) | CF keep-alive every {_CF_REFRESH_INTERVAL//60}min")

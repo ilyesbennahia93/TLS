@@ -12,7 +12,7 @@ from .driver import save_session, SESSION_FILE
 CONFIG_FILE = Path("config.yaml")
 
 BRAVE_EXE = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
-BRAVE_PROFILE = r"C:\Users\IlyesPC\AppData\Local\BraveSoftware\Brave-Browser\User Data"
+BRAVE_PROFILE = str(Path.home() / "AppData" / "Local" / "BraveSoftware" / "Brave-Browser" / "User Data")
 DEBUG_PORT = 9222
 CDP_URL = f"http://localhost:{DEBUG_PORT}"
 

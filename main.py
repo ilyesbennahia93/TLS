@@ -5,12 +5,14 @@ Commands:
   python main.py login        -- Open browser for manual login (one-time setup)
   python main.py monitor      -- Start monitoring loop (Brave minimized for CF refresh)
   python main.py background   -- Launch monitor as invisible background process
+  python main.py stop         -- Stop a running background monitor
   python main.py startup      -- Install Windows auto-start (Brave + monitor on login)
   python main.py startup-off  -- Remove Windows auto-start tasks
   python main.py test-email   -- Send a test email to verify SMTP config
   python main.py check        -- Run a single availability check
 """
 
+import os
 import sys
 import json
 import subprocess
@@ -19,6 +21,7 @@ import yaml
 from loguru import logger
 
 LOG_FILE = Path("data/monitor.log")
+PID_FILE = Path("data/monitor.pid")
 
 
 def _setup_logging():
@@ -39,6 +42,31 @@ def load_config() -> dict:
         sys.exit(1)
     with open(config_path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f)
+
+
+def _acquire_lock():
+    PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if PID_FILE.exists():
+        try:
+            pid = int(PID_FILE.read_text().strip())
+            result = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                capture_output=True, text=True,
+            )
+            if str(pid) in result.stdout:
+                print(f"Monitor is already running (PID {pid}).")
+                print(f"Stop it first:  python main.py stop")
+                sys.exit(1)
+        except Exception:
+            pass
+    PID_FILE.write_text(str(os.getpid()))
+
+
+def _release_lock():
+    try:
+        PID_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def main():
@@ -63,11 +91,14 @@ def main():
             logger.error("appointment_url not set -- run 'python main.py login' first")
             sys.exit(1)
 
-        from src.monitor.scheduler import run_monitor
-        run_monitor(config)
+        _acquire_lock()
+        try:
+            from src.monitor.scheduler import run_monitor
+            run_monitor(config)
+        finally:
+            _release_lock()
 
     elif command == "background":
-        # Launch monitor as an invisible background process via PowerShell Start-Process
         project_dir = Path(__file__).parent.resolve()
         pythonw = Path(sys.executable).parent / "pythonw.exe"
         if not pythonw.exists():
@@ -79,7 +110,7 @@ def main():
 
         print(f"Starting monitor in background...")
         print(f"Logs: {log_path}")
-        print(f"To stop: find 'pythonw' in Task Manager and end it")
+        print(f"To stop: python main.py stop")
         print()
 
         ps_cmd = (
@@ -101,6 +132,24 @@ def main():
         else:
             print("Failed to start background process:")
             print(result.stderr[:300])
+
+    elif command == "stop":
+        if PID_FILE.exists():
+            try:
+                pid = int(PID_FILE.read_text().strip())
+                result = subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    capture_output=True, text=True,
+                )
+                if result.returncode == 0:
+                    print(f"Monitor (PID {pid}) stopped.")
+                else:
+                    print(f"Could not kill PID {pid}: {result.stderr.strip()}")
+                PID_FILE.unlink(missing_ok=True)
+            except Exception as e:
+                print(f"Failed: {e}")
+        else:
+            print("No running monitor found (no PID file).")
 
     elif command == "startup":
         _install_startup(config)
@@ -149,14 +198,10 @@ def _install_startup(config: dict):
         print("ERROR: Could not find Brave browser.")
         sys.exit(1)
 
-    # Use the same Brave profile path that session.py uses
     from src.browser.session import BRAVE_PROFILE
 
-    # User startup folder — no admin needed, runs at login
     startup_dir = Path.home() / "AppData" / "Roaming" / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 
-    # VBScript 1: launch Brave minimized with debug port
-    # VBScript has no escape char — embed quotes with Chr(34) concatenation
     brave_vbs = startup_dir / "TLSMonitor_Brave.vbs"
     brave_vbs.write_text(
         'Set ws = CreateObject("WScript.Shell")\n'
@@ -168,18 +213,37 @@ def _install_startup(config: dict):
         f' & " --disable-blink-features=AutomationControlled"'
         f' & " --exclude-switches=enable-automation"'
         f' & " --disable-infobars"\n'
-        'ws.Run cmd, 2, False\n',  # window style 2 = minimized
+        'ws.Run cmd, 2, False\n',
         encoding="utf-8"
     )
 
-    # VBScript 2: wait 30s then launch monitor invisibly (window style 0 = hidden)
-    # Logs go to data/monitor.log via loguru — no shell redirection needed
+    # Poll the Brave debug port (up to ~65s) instead of a fixed 30s sleep.
+    # This avoids a race where the monitor starts before Brave is ready.
     monitor_vbs = startup_dir / "TLSMonitor_Python.vbs"
     monitor_vbs.write_text(
-        'WScript.Sleep 30000\n'
-        'Set ws = CreateObject("WScript.Shell")\n'
-        f'ws.CurrentDirectory = "{project_dir}"\n'
-        f'ws.Run Chr(34) & "{pythonw}" & Chr(34) & " main.py monitor", 0, False\n',
+        'WScript.Sleep 5000\n'
+        'Dim oHTTP, bReady, i\n'
+        'Set oHTTP = CreateObject("MSXML2.XMLHTTP")\n'
+        'bReady = False\n'
+        'For i = 1 To 30\n'
+        '    On Error Resume Next\n'
+        '    oHTTP.Open "GET", "http://localhost:9222/json", False\n'
+        '    oHTTP.Send\n'
+        '    If Err.Number = 0 Then\n'
+        '        If oHTTP.Status = 200 Then\n'
+        '            bReady = True\n'
+        '            Exit For\n'
+        '        End If\n'
+        '    End If\n'
+        '    Err.Clear\n'
+        '    On Error GoTo 0\n'
+        '    WScript.Sleep 2000\n'
+        'Next\n'
+        'If bReady Then\n'
+        '    Set ws = CreateObject("WScript.Shell")\n'
+        f'    ws.CurrentDirectory = "{project_dir}"\n'
+        f'    ws.Run Chr(34) & "{pythonw}" & Chr(34) & " main.py monitor", 0, False\n'
+        'End If\n',
         encoding="utf-8"
     )
 
@@ -187,7 +251,7 @@ def _install_startup(config: dict):
     print()
     print("Every time you log into Windows:")
     print("  1. Brave starts minimized (with debug port)")
-    print("  2. Monitor starts 30 seconds later (no window)")
+    print("  2. Monitor starts once Brave is ready (polls debug port, up to 65s)")
     print()
     print("Files created in your Startup folder:")
     print(f"  {brave_vbs}")
