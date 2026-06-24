@@ -109,6 +109,9 @@ def _auto_login_and_navigate(username: str, password: str, config: dict):
 
             # Navigate to the appointment calendar
             print(f"  Navigating to appointment calendar...")
+            from .interceptor import APIInterceptor
+            interceptor = APIInterceptor()
+            interceptor.attach(page)
             try:
                 page.goto(appt_url, wait_until="domcontentloaded", timeout=20000)
             except Exception:
@@ -128,6 +131,7 @@ def _auto_login_and_navigate(username: str, password: str, config: dict):
 
             save_session(context)
             _update_appointment_url(final_url, config)
+            interceptor.save_best()
 
             print("\n  Session saved!")
             browser.close()
@@ -386,8 +390,19 @@ def _capture_session(config: dict):
             current_page = pages[-1] if pages else context.new_page()
             current_url = current_page.url
 
+            # Reload while interceptor is attached to capture the slot-check XHR template
+            from .interceptor import APIInterceptor
+            interceptor = APIInterceptor()
+            interceptor.attach(current_page)
+            try:
+                current_page.reload(wait_until="domcontentloaded", timeout=15000)
+                time.sleep(3)
+            except Exception:
+                pass
+
             save_session(context)
             _update_appointment_url(current_url, config)
+            interceptor.save_best()
 
             print(f"\n  Session saved. Appointment URL: {current_url}\n")
         finally:

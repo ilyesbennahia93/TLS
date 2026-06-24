@@ -3,13 +3,13 @@ import re
 from loguru import logger
 
 _NO_SLOT_TEXT = [
-    "aucun cr", "aucun rendez-vous", "pas de cr",
-    "no appointment", "no slot", "complet", "indisponible",
+    "aucun cr", "aucun rendez-vous", "pas de cr", "pas de rendez-vous",
+    "no appointment", "no slot", "complet", "indisponible", "ferm",
     "currently unavailable", "no available",
 ]
 _SLOT_TEXT = [
     "lectionnez une date", "hoisissez un cr",
-    "disponible", "select a date", "choose a slot",
+    "rendez-vous disponible", "disponible", "select a date", "choose a slot",
 ]
 
 

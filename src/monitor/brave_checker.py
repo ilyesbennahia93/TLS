@@ -6,6 +6,8 @@ we reload the appointment page tab that the user left open during login.
 Cloudflare sees a legitimate, human-established browser session.
 """
 import time
+from datetime import datetime
+from pathlib import Path
 from loguru import logger
 from playwright.sync_api import sync_playwright
 
@@ -14,6 +16,19 @@ from .parser import parse_html
 
 CDP_URL = "http://localhost:9222"
 APPT_DOMAINS = ("tlscontact.com",)
+SCREENSHOT_DIR = Path("data/screenshots")
+
+_DOM_AVAILABLE_SELECTORS = [
+    "td.available",
+    "td.open",
+    "div.available",
+    "button.available",
+    ".calendar-day:not(.disabled):not(.full):not(.unavailable):not(.past)",
+    "[data-available='true']",
+    "[data-status='available']",
+    ".slot:not(.disabled)",
+    ".timeslot:not(.disabled)",
+]
 
 
 def check_via_brave(config: dict) -> tuple[bool | None, str]:
@@ -50,6 +65,7 @@ def check_via_brave(config: dict) -> tuple[bool | None, str]:
             except Exception:
                 pass
 
+            # Wait for Cloudflare JS challenge to resolve
             deadline = time.time() + 12
             time.sleep(2)
             while time.time() < deadline:
@@ -59,8 +75,19 @@ def check_via_brave(config: dict) -> tuple[bool | None, str]:
                     break
                 time.sleep(1.5)
 
+            _take_screenshot(page)
+
             content = page.content()
             final_url = page.url
+
+            # Primary: __NEXT_DATA__ JSON + text scan
+            result = parse_html(content, final_url)
+
+            # If still ambiguous, try live DOM selector scan as last resort
+            if result[0] is None and result[1] == "ambiguous":
+                dom_result = _dom_scan(page)
+                if dom_result is not None:
+                    result = dom_result
 
             if new_tab_created:
                 try:
@@ -70,7 +97,7 @@ def check_via_brave(config: dict) -> tuple[bool | None, str]:
 
             browser.close()
 
-        return parse_html(content, final_url)
+        return result
 
     except Exception as e:
         logger.warning(f"CDP check failed: {e}")
@@ -93,3 +120,34 @@ def _find_appt_page(context, appt_url: str):
         except Exception:
             pass
     return None
+
+
+def _dom_scan(page) -> tuple[bool, str] | None:
+    """Check for visible clickable slot/calendar elements on the live page."""
+    for selector in _DOM_AVAILABLE_SELECTORS:
+        try:
+            elements = page.query_selector_all(selector)
+            visible = [el for el in elements if el.is_visible()]
+            if visible:
+                return True, f"dom: {selector} ({len(visible)} elements)"
+        except Exception:
+            continue
+    return None
+
+
+def _take_screenshot(page):
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = SCREENSHOT_DIR / f"check_{ts}.png"
+    try:
+        page.screenshot(path=str(path), full_page=False)
+        logger.debug(f"Screenshot saved: {path.name}")
+        _prune_old_screenshots()
+    except Exception as e:
+        logger.warning(f"Screenshot failed: {e}")
+
+
+def _prune_old_screenshots(keep: int = 20):
+    files = sorted(SCREENSHOT_DIR.glob("check_*.png"), key=lambda f: f.stat().st_mtime)
+    for old in files[:-keep]:
+        old.unlink(missing_ok=True)

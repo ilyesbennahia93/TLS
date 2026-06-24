@@ -9,7 +9,7 @@ _stealth = Stealth()
 
 SESSION_FILE = Path("data/session.json")
 PROFILE_DIR = Path("data/browser_profile")        # fallback profile
-REAL_BRAVE_PROFILE = Path(r"C:\Users\IlyesPC\AppData\Local\BraveSoftware\Brave-Browser\User Data\Default")
+REAL_BRAVE_PROFILE = Path.home() / "AppData" / "Local" / "BraveSoftware" / "Brave-Browser" / "User Data" / "Default"
 
 BRAVE_PATH = r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"
 
